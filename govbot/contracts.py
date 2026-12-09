@@ -1,0 +1,88 @@
+import re
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, Field, model_validator
+
+Key = Annotated[str, Field(min_length=1, max_length=128)]
+Text = Annotated[str, Field(min_length=1, max_length=4000)]
+
+
+class FormField(BaseModel):
+    key: Key
+    label: str = ""
+    type: str = "text"
+    options: list[str] | None = None
+    maxLength: int | None = Field(default=None, ge=1)
+    minLen: int = Field(default=1, ge=0)
+    pattern: str | None = None
+    notFuture: bool = False
+
+    @model_validator(mode="after")
+    def valid_pattern(self):
+        if self.pattern:
+            try:
+                re.compile(self.pattern)
+            except re.error as exc:
+                raise ValueError("invalid field pattern") from exc
+        return self
+
+
+class Form(BaseModel):
+    id: Key
+    fields: list[FormField | Key] = Field(min_length=1, max_length=500)
+
+
+class Summary(BaseModel):
+    forms: list[Form] = Field(min_length=1, max_length=1)
+
+
+class Init(BaseModel):
+    tenantId: Key
+    locale: str = "vi-VN"
+    rules: list[str] = Field(default_factory=list, max_length=32)
+    formSchemaSummary: Summary
+    outputCatalogue: list[str] = Field(default_factory=lambda: ["text", "question", "field_proposal", "confirm"])
+
+
+class Context(BaseModel):
+    screen: str = ""
+    currentValues: dict = Field(default_factory=dict)
+    missingRequired: list[Key] = Field(default_factory=list)
+
+
+class ActionResult(BaseModel):
+    ok: bool
+    fieldErrors: dict[str, str] = Field(default_factory=dict)
+
+
+class Turn(BaseModel):
+    userMessage: Text | None = None
+    context: Context
+    attachments: list = Field(default_factory=list, max_length=0)
+    event: Literal["action_result"] | None = None
+    result: ActionResult | None = None
+
+    @model_validator(mode="after")
+    def check_input(self):
+        if self.event:
+            if self.result is None or self.userMessage is not None:
+                raise ValueError("action_result requires result only")
+        elif self.result is not None or not (self.userMessage or "").strip():
+            raise ValueError("userMessage required")
+        return self
+
+
+class Chat(BaseModel):
+    sessionId: Key
+    input: Turn
+    requiredOutputSchema: dict
+
+
+class Candidate(BaseModel):
+    field_key: Key
+    value: Text
+    evidence: Text
+
+
+class Extraction(BaseModel):
+    items: list[Candidate] = Field(max_length=64)
