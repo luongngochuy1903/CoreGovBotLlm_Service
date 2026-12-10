@@ -16,6 +16,7 @@ class State(TypedDict, total=False):
     focus: list[str]
     proposals: list[dict]
     usage: dict
+    readFiles: int
     output: dict
 
 
@@ -56,17 +57,37 @@ def grounded(item, field, message):
 def build_graph(client):
     async def extract_fields(state):
         turn = state["chat"].input
-        items, usage = await provider.extract(client, turn.userMessage, state["fields"],
-                                              state["focus"], state["session"])
+        text = turn.userMessage or ""
+        message, files, usage = text, [], {"inputTokens": 0, "outputTokens": 0}
+        for attachment in turn.attachments:
+            transcript, tokens = await provider.read_file(client, attachment)
+            for key in usage:
+                usage[key] += tokens[key]
+            transcript = transcript.replace("[END FILE]", "").replace("[FILE", "(FILE")
+            if transcript.strip():
+                files.append((attachment.kind, transcript))
+                message += "\n\n[FILE %s]\n%s\n[END FILE]" % (attachment.name or attachment.kind, transcript)
+        state_update = {"usage": usage, "readFiles": len(files)}
+        if not message.strip():
+            return {"proposals": [], **state_update}
+        items, tokens = await provider.extract(client, message.strip(), state["fields"],
+                                               state["focus"], state["session"])
+        for key in usage:
+            usage[key] += tokens[key]
         proposed = {}
         for item in items:
             field = state["fields"].get(item.field_key)
-            if not field or not grounded(item, field, turn.userMessage):
+            if not field or not grounded(item, field, message):
                 continue
-            proposed[item.field_key] = item.value
-        proposals = [{"field_key": key, "value": value, "source": "text"}
-                     for key, value in proposed.items() if turn.context.currentValues.get(key) != value]
-        return {"proposals": proposals, "usage": usage}
+            if item.evidence in text:
+                source = "text"
+            else:
+                source = next((kind for kind, body in files if item.evidence in body), "text")
+            proposed[item.field_key] = (item.value, source)
+        proposals = [{"field_key": key, "value": value, "source": source}
+                     for key, (value, source) in proposed.items()
+                     if turn.context.currentValues.get(key) != value]
+        return {"proposals": proposals, **state_update}
 
     def compose(state):
         turn = state["chat"].input
@@ -96,6 +117,8 @@ def build_graph(client):
             if focus:
                 labels = [state["fields"][k].get("label") or k for k in focus]
                 say("question", "Đồng chí vui lòng cung cấp " + ", ".join(labels) + ".")
+            elif turn.attachments and not state.get("readFiles"):
+                say("text", "Tôi chưa đọc được nội dung nào từ ảnh hoặc tệp này. Đồng chí thử ảnh rõ hơn hoặc nhập bằng chữ giúp tôi nhé.")
             else:
                 say("text", "Đồng chí có thể xem lại phiếu hoặc cho biết thông tin cần cập nhật.")
         return {"output": {"blocks": blocks, "actions": actions}, "focus": focus}
