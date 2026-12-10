@@ -71,7 +71,6 @@ cd CoreGovBotLlm_Service
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -e '.[test]'
 test -f .env || cp .env.example .env
-# Điền các khóa vào .env trước khi khởi động.
 .venv/bin/python -m uvicorn govbot.app:app --port 8010
 ```
 

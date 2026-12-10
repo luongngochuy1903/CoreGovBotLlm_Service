@@ -36,21 +36,52 @@ class Summary(BaseModel):
     forms: list[Form] = Field(min_length=1, max_length=1)
 
 
+class Workflow(BaseModel):
+    id: Key
+    name: Text
+    aliases: list[Key] = Field(default_factory=list)
+    description: Text
+
+
+class Conversation(BaseModel):
+    description: Text
+    workflows: list[Workflow] = Field(max_length=500)
+
+    @model_validator(mode="after")
+    def unique_ids(self):
+        if len({w.id for w in self.workflows}) != len(self.workflows):
+            raise ValueError("duplicate workflow id")
+        return self
+
+
 class Init(BaseModel):
     tenantId: Key
     locale: str = "vi-VN"
     rules: list[str] = Field(default_factory=list, max_length=32)
-    formSchemaSummary: Summary
+    formSchemaSummary: Summary | None = None
+    conversation: Conversation | None = None
+
+    @model_validator(mode="after")
+    def configured(self):
+        if self.conversation is None and self.formSchemaSummary is None:
+            raise ValueError("form or conversation required")
+        return self
     outputCatalogue: list[str] = Field(default_factory=lambda: ["text", "question", "field_proposal", "confirm"])
 
 
 class Context(BaseModel):
+    draftId: Key | None = None
+    workflowId: Key | None = None
     screen: str = ""
     currentValues: dict = Field(default_factory=dict)
     missingRequired: list[Key] = Field(default_factory=list)
 
 
 class ActionResult(BaseModel):
+    actionId: Key | None = None
+    workflowId: Key | None = None
+    draftId: Key | None = None
+    form: Form | None = None
     ok: bool
     fieldErrors: dict[str, str] = Field(default_factory=dict)
 
@@ -86,3 +117,8 @@ class Candidate(BaseModel):
 
 class Extraction(BaseModel):
     items: list[Candidate] = Field(max_length=64)
+
+class Decision(BaseModel):
+    intent: Literal["answer", "open", "fill", "summary", "clarify"]
+    workflowId: Key | None = None
+    reply: Text | None = None

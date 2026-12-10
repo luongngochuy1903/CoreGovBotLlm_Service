@@ -20,8 +20,12 @@ class State(TypedDict, total=False):
 
 
 def form_fields(session):
+    return index_fields(session.formSchemaSummary.forms[0])
+
+
+def index_fields(form):
     fields = {}
-    for item in session.formSchemaSummary.forms[0].fields:
+    for item in form.fields:
         field = FormField(key=item) if isinstance(item, str) else item
         if field.key in fields:
             raise HTTPException(422, "duplicate_field_key")
