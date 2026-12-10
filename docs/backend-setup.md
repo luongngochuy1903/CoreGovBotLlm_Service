@@ -63,3 +63,20 @@ Hai bước kiểm tra trên chạy được khi chưa có API key của nhà cu
 Bộ kiểm thử giả lập nhà cung cấp model. Ca tích hợp MockApp cần checkout `MockAppForGovBot_Service` nằm cạnh repo này và cài thêm dependencies bằng `.venv/bin/python -m pip install -r ../MockAppForGovBot_Service/requirements.txt`.
 
 Xem hợp đồng request/response, mã lỗi và cách chạy demo với model thật trong [tài liệu GovBot Core AI](core-ai.vi.md).
+
+## Hội thoại đa quy trình
+
+Khởi động Core như trên và chạy `python -m scripts.conversation_demo` từ thư mục service.
+Demo gọi API thật của Core và dùng backend trong bộ nhớ cho hai quy trình. Hãy thử “Có những quy trình nào?”, “Tôi muốn kê khai Đảng viên”, cung cấp họ tên, xác nhận ghi và yêu cầu “Xem lại thông tin đã điền”.
+
+Gateway khởi tạo phiên bằng `conversation.description` và `conversation.workflows` trong payload init. Mỗi workflow có `id`, `name`, `description` và danh sách `aliases` tùy chọn. Gateway chỉ gửi quy trình người dùng được phép truy cập. Caller một form tiếp tục dùng `formSchemaSummary`. Xem payload và schema đầu ra mẫu trong `scripts/conversation_demo.py`.
+
+Ở mỗi lượt gateway gửi `input.context`. Trước khi mở phiếu dùng object rỗng. Với phiếu đang mở gửi `workflowId`, `draftId`, `currentValues` và `missingRequired` của đúng phiếu. Gateway xử lý các action theo thứ tự, kiểm tra quyền và chống ghi lặp theo `actionId`. Với `requiresConfirm: true` phải lấy xác nhận trước khi chuyển phiếu hoặc ghi dữ liệu.
+
+| Action | Gateway thực hiện | Kết quả |
+|---|---|---|
+| open_workflow | Mở phiếu nháp theo workflowId | Thành công trả draftId, form gồm id và fields, cùng context của phiếu mới |
+| fill_fields | Kiểm tra và ghi các items trong block field_proposal vào đúng phiếu | Trả draftId, fieldErrors nếu có và context sau khi ghi |
+| show_summary | Đọc phiếu và hiển thị bảng nhãn–giá trị đã lưu trên UI | Trả draftId và context hiện tại |
+
+Gửi kết quả qua `input.event = "action_result"`, `input.result` chứa `ok`, `actionId`, `workflowId` cùng các trường theo bảng. Nếu người dùng hủy hoặc thao tác thất bại, gửi `ok: false`. Gateway hoàn tất hoặc hủy action trước khi thực thi action mới. Core trả 409 khi nhận kết quả của action cũ hoặc context sai phiếu. Khi timeout sau khi ghi, gateway đối chiếu trạng thái theo actionId trước khi thử lại.

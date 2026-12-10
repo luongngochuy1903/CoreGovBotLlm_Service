@@ -15,6 +15,7 @@ from jsonschema.exceptions import SchemaError
 from referencing import Registry
 from referencing.exceptions import Unresolvable
 
+from .conversation import converse
 from .contracts import Chat, Init
 from .workflow import build_graph, form_fields
 
@@ -29,10 +30,14 @@ def create_app(db_path=None, transport=None):
             raise RuntimeError("Set GOVBOT_SERVICE_KEY before starting GovBot")
         app.state.db_path = path
         with closing(sqlite3.connect(path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
             db.execute("""CREATE TABLE IF NOT EXISTS sessions (
                 id TEXT PRIMARY KEY, config TEXT NOT NULL, focus TEXT NOT NULL,
                 version INTEGER NOT NULL, expires INTEGER NOT NULL)""")
+            if "conversation" not in {r[1] for r in db.execute("PRAGMA table_info(sessions)")}:
+                db.execute("ALTER TABLE sessions ADD COLUMN conversation TEXT NOT NULL DEFAULT '{}'")
         async with httpx.AsyncClient(transport=transport, timeout=45) as client:
+            app.state.client = client
             app.state.graph = build_graph(client)
             yield
 
@@ -54,19 +59,20 @@ def create_app(db_path=None, transport=None):
 
     @app.post("/api/v1/init", dependencies=[Depends(authorize)])
     def init(session: Init):
-        form_fields(session)
+        if session.formSchemaSummary:
+            form_fields(session)
         sid = secrets.token_urlsafe(32)
         now = int(time.time())
         with closing(sqlite3.connect(app.state.db_path)) as db, db:
             db.execute("DELETE FROM sessions WHERE expires <= ?", (now,))
-            db.execute("INSERT INTO sessions VALUES (?,?,?,0,?)",
+            db.execute("INSERT INTO sessions (id,config,focus,version,expires) VALUES (?,?,?,0,?)",
                        (sid, session.model_dump_json(), "[]", now + 86400))
         return {"sessionId": sid, "ruleVersion": "1"}
 
     @app.post("/api/v1/chat", dependencies=[Depends(authorize)])
     async def chat(body: Chat):
         with closing(sqlite3.connect(app.state.db_path)) as db:
-            row = db.execute("SELECT config,focus,version FROM sessions WHERE id=? AND expires>?",
+            row = db.execute("SELECT config,focus,version,conversation FROM sessions WHERE id=? AND expires>?",
                              (body.sessionId, int(time.time()))).fetchone()
         if not row:
             raise HTTPException(404, "session_expired_or_unknown")
@@ -76,7 +82,11 @@ def create_app(db_path=None, transport=None):
         except SchemaError:
             raise HTTPException(422, "invalid_output_schema") from None
         session = Init.model_validate_json(row[0])
-        state = await app.state.graph.ainvoke({"session": session, "chat": body,
+        memory = json.loads(row[3])
+        if session.conversation:
+            state = await converse(app.state.client, app.state.graph, session, body, memory, json.loads(row[1]))
+        else:
+            state = await app.state.graph.ainvoke({"session": session, "chat": body,
                     "fields": form_fields(session), "focus": json.loads(row[1])})
         output = state["output"]
         # Gateways may require a blocks-only envelope. Only omit empty actions.
@@ -88,8 +98,8 @@ def create_app(db_path=None, transport=None):
         except (Unresolvable, RecursionError):
             raise HTTPException(422, "unresolvable_output_schema") from None
         with closing(sqlite3.connect(app.state.db_path)) as db, db:
-            updated = db.execute("UPDATE sessions SET focus=?,version=version+1 WHERE id=? AND version=? AND expires>?",
-                                 (json.dumps(state["focus"]), body.sessionId, row[2], int(time.time())))
+            updated = db.execute("UPDATE sessions SET focus=?,conversation=?,version=version+1 WHERE id=? AND version=? AND expires>?",
+                                 (json.dumps(state["focus"]), json.dumps(memory), body.sessionId, row[2], int(time.time())))
             if not updated.rowcount:
                 raise HTTPException(409, "session_changed_refresh_context")
         return {"output": output, "usage": state.get("usage", {"inputTokens": 0, "outputTokens": 0})}
