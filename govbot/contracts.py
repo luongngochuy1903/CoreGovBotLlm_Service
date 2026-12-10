@@ -1,3 +1,5 @@
+import base64
+import binascii
 import re
 from typing import Annotated, Literal
 
@@ -86,20 +88,41 @@ class ActionResult(BaseModel):
     fieldErrors: dict[str, str] = Field(default_factory=dict)
 
 
+ATTACHMENT_MIMES = {"image/png": "image", "image/jpeg": "image", "application/pdf": "file"}
+
+
+class Attachment(BaseModel):
+    """A file the user sent. Bytes are inline base64; the gateway already validated them."""
+    kind: Literal["image", "file"]
+    mime: str
+    name: str = Field(default="", max_length=200)
+    data: str = Field(min_length=1, max_length=7_500_000)
+
+    @model_validator(mode="after")
+    def valid_file(self):
+        if ATTACHMENT_MIMES.get(self.mime) != self.kind:
+            raise ValueError("unsupported attachment type")
+        try:
+            base64.b64decode(self.data, validate=True)
+        except (binascii.Error, ValueError):
+            raise ValueError("attachment data is not base64") from None
+        return self
+
+
 class Turn(BaseModel):
     userMessage: Text | None = None
     context: Context
-    attachments: list = Field(default_factory=list, max_length=0)
+    attachments: list[Attachment] = Field(default_factory=list, max_length=5)
     event: Literal["action_result"] | None = None
     result: ActionResult | None = None
 
     @model_validator(mode="after")
     def check_input(self):
         if self.event:
-            if self.result is None or self.userMessage is not None:
+            if self.result is None or self.userMessage is not None or self.attachments:
                 raise ValueError("action_result requires result only")
-        elif self.result is not None or not (self.userMessage or "").strip():
-            raise ValueError("userMessage required")
+        elif self.result is not None or not ((self.userMessage or "").strip() or self.attachments):
+            raise ValueError("userMessage or attachments required")
         return self
 
 

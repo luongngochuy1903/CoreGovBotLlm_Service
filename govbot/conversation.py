@@ -4,6 +4,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from . import provider
+from .contracts import Decision
 from .workflow import index_fields
 
 
@@ -77,10 +78,16 @@ async def converse(client, graph, session, chat, memory, focus):
     else:
         if active:
             check_context(active)
-        decision, usage = await provider.decide(client, turn.userMessage, {
-            **session.conversation.model_dump(), "locale": session.locale, "rules": session.rules,
-            "activeWorkflowId": active.get("workflowId"), "fields": fields,
-            "lastQuestionFields": focus, "previousReply": memory.get("discussion")})
+        if turn.attachments and active:
+            # a photo or PDF sent while a form is open is form data: no need to ask which intent it is
+            decision = Decision(intent="fill")
+        elif turn.attachments and not (turn.userMessage or "").strip():
+            decision = Decision(intent="answer", reply="Đồng chí hãy mở phiếu cần kê khai trước khi gửi ảnh hoặc tệp.")
+        else:
+            decision, usage = await provider.decide(client, turn.userMessage, {
+                **session.conversation.model_dump(), "locale": session.locale, "rules": session.rules,
+                "activeWorkflowId": active.get("workflowId"), "fields": fields,
+                "lastQuestionFields": focus, "previousReply": memory.get("discussion")})
         if decision.intent == "open" and decision.workflowId in catalogue:
             if decision.workflowId == active.get("workflowId"):
                 say("Đồng chí đang điền phiếu này.")

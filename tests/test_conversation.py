@@ -54,3 +54,36 @@ def test_conversation(tmp_path, monkeypatch, capsys):
             "input": {"event": "action_result", "context": {},
                       "result": {"ok": False, **proposal["actions"][0]}}})
         assert stale.status_code == 409
+
+
+def test_a_photo_with_a_form_open_goes_straight_to_extraction(tmp_path, monkeypatch):
+    import base64
+
+    monkeypatch.setenv("GOVBOT_SERVICE_KEY", "test")
+    monkeypatch.setenv("GOVBOT_LLM_API_KEY", "test")
+    png = base64.b64encode(bytes([0x89]) + b"PNG" + bytes([13, 10, 26, 10]) + b"0" * 32).decode()
+    seen = []
+
+    def infer(request):
+        system = json.loads(request.content)["messages"][0]["content"]
+        seen.append(system[:12])
+        if system.startswith("Transcribe"):
+            return httpx.Response(200, json={"choices": [{"message": {"content": "Họ tên: An"}}]})
+        if system.startswith("Extract only"):
+            body = {"items": [{"field_key": "name", "value": "An", "evidence": "An"}]}
+        else:
+            body = {"intent": "open", "workflowId": "profile"}
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(body)}}]})
+
+    with TestClient(create_app(str(tmp_path / "db"), httpx.MockTransport(infer)),
+                    headers={"Authorization": "Bearer test"}) as core:
+        host = DemoHost(core)
+        no_form = host.chat({"attachments": [{"kind": "image", "mime": "image/png", "name": "a.png", "data": png}]})
+        assert "mở phiếu" in no_form["blocks"][0]["text"] and seen == []              # nothing was sent to a model
+        opened = host.chat({"userMessage": "mở phiếu"})
+        host.execute(opened["actions"][0], opened["blocks"], True)
+        seen.clear()
+        reply = host.chat({"attachments": [{"kind": "image", "mime": "image/png", "name": "a.png", "data": png}]})
+        assert seen == ["Transcribe t", "Extract only"]                              # no intent call
+        assert reply["blocks"][0]["items"] == [{"field_key": "name", "value": "An", "source": "image"}]
+        assert reply["actions"][0]["type"] == "fill_fields"
