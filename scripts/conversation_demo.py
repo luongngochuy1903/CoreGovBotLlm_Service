@@ -13,6 +13,7 @@ CATALOGUE = [
      "description": "Cập nhật họ tên và ngày sinh trên phiếu nháp hồ sơ."},
     {"id": "meeting", "name": "Đăng ký sinh hoạt thử nghiệm", "aliases": ["đăng ký họp"],
      "description": "Đăng ký chủ đề cho buổi sinh hoạt thử nghiệm."}]
+
 FORMS = {"profile": [{"key": "name", "label": "Họ tên"}, {"key": "dob", "label": "Ngày sinh", "type": "date"}],
          "meeting": [{"key": "topic", "label": "Chủ đề"}]}
 OUTPUT = deepcopy(SCHEMA)
